@@ -1,26 +1,26 @@
-# Phase 3 experiments
+# realtime-vla-mac-phase3-experiments
 
-Ceiling-probe scripts for Phase 3-C of the realtime-vla-mac-macbook project.
+Ceiling probes behind phase 3 of [realtime-vla-mac-phase3](https://github.com/LuxxxLucy/realtime-vla-mac-phase3).
 
-All scripts expect `realtime-vla-mac-phase3/` (sibling) to be built and `_artifacts/models/` + `_artifacts/models_q/` populated. Run from phase3's root:
+Phase 3 ship: weight-only quantization (palettize int4 on V and L-ANE, linear per-block int4 on L-GPU, linear per-channel int8 on AE-CPU) plus async-slack retune → 280 ms / 3.57 Hz on a base M4 MacBook Air.
 
+| probe | stage | finding |
+|---|---|---|
+| `probes/probe_ae_int8_ane.py` | AE | int8 routes to ANE (0.85 ms/block on `CPU_AND_NE` vs 1.41 on `CPU_ONLY`). BNNS has no int8 compute path. |
+| `probes/probe_ae_full_chain.py` | AE | AE on `CPU_AND_NE` wins standalone (172 vs 290 ms) but contends with L-TP under concurrent schedule. |
+| `probes/probe_ae_gpu.py` | AE | AE on GPU ~310 ms; Gemma-300M shapes do not amortise MPS kernel launches. |
+| `probes/probe_ae_palettize_sweep.py` | AE | Palettize int4 ≈ int8 on ANE at AE shape. |
+| `probes/probe_tp_ae.py` | AE | TP-AE token-split net-negative after contention + dispatch overhead. |
+| `probes/probe_l_block_matrix.py` | L | L-TP ANE side is compute-bound (palettize int4 is 1.09× over fp16, the ceiling). |
+| `probes/probe_l_full304.py` | L | Apple Llama-3.1 GPU int4 per-block b=32 on full-304 L: 471 ms, loses to ANE palettize 283 ms. |
+| `probes/probe_l_mlp_w8a8.py` | L | W8A8 on L-MLP-ANE: 6× slower. Q/DQ pairs do not route to ANE int8 at this shape. |
+| `probes/probe_mlx_l.py` | L | MLX-GPU L at real ffn=16384: 413 ms fp16, 2× slower than CoreML L-TP. |
+
+## Running
+
+These probes expect [`realtime-vla-mac-phase3`](https://github.com/LuxxxLucy/realtime-vla-mac-phase3) to be built and its `models/` + `models_q/` artefact dirs populated. From phase3's root:
+
+```bash
+uv run --with coremltools --with scikit-learn \
+  python ../realtime-vla-mac-phase3-experiments/probes/<probe>.py
 ```
-cd ../realtime-vla-mac-phase3
-uv run --with coremltools --with scikit-learn python ../realtime-vla-mac-phase3-experiments/probes/<probe>.py
-```
-
-## Probes
-
-| script | stage | question | result |
-|---|---|---|---|
-| `probes/probe_ae_int8_ane.py` | AE | Does the existing int8 AE block route to ANE? | Yes — `CPU_AND_NE` gives 0.85 ms/block vs `CPU_ONLY` 1.41 ms (fp16-equivalent). Confirms BNNS has no int8 compute. |
-| `probes/probe_ae_full_chain.py` | AE | AE standalone on CPU_AND_NE vs CPU_ONLY. | 172 ms vs 290 ms — 1.55× win standalone. Contends with L-TP under concurrent schedule → AE stays on CPU. |
-| `probes/probe_ae_gpu.py` | AE | AE-GPU viable under int4 per_block? | No — 310 ms extrapolated; Gemma-300M shapes don't amortise GPU kernel launch. |
-| `probes/probe_ae_palettize_sweep.py` | AE | AE palettize-int4 group-size sweep. | Int4 per_block ≈ int8 on ANE; palettize int4 not a win over int8. |
-| `probes/probe_tp_ae.py` | AE | TP-AE token-split upper bound. | Net negative after ANE+GPU concurrent inflation (2×) + dispatch overhead at AE shape. |
-| `probes/probe_l_block_matrix.py` | L | L-TP per-block fp16 vs palettize across compute_units. | L-TP ANE side at compute-bound ceiling (palettize 1.09× over fp16). |
-| `probes/probe_l_full304.py` | L | Apple Llama-3.1 flagship GPU int4 per_block b=32 on full-304 L. | 26.18 ms/block on CPU_AND_GPU → 471 ms full L, loses to ANE palettize 283 ms. |
-| `probes/probe_l_mlp_w8a8.py` | L | W8A8 on L-MLP-ANE via coremltools 9.0. | 70 ms/block, 6× SLOWER than fp16. W8A8 does not route to ANE int8 compute on M4. |
-| `probes/probe_mlx_l.py` | L | MLX-GPU L lower bound at real ffn=16384. | 413 ms fp16, 2× slower than CoreML L-TP 222 ms; MLX int4 slower than MLX fp16 at seq=304. |
-
-Full findings context: `../status.md` § Current Focus and § Open levers not pursued.
